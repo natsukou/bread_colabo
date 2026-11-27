@@ -1,0 +1,22 @@
+[Unit]
+Description=Bread partner delivery workbench
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/bread-workbench
+Environment=APP_ORIGIN=https://bread.ai-lux.org
+Environment=PORT=8310
+Environment=WORKBENCH_DB=/var/lib/bread-workbench/workbench.sqlite
+ExecStart=/usr/bin/node /opt/bread-workbench/scripts/serve-ecs.mjs
+StateDirectory=bread-workbench
+StateDirectoryMode=0700
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

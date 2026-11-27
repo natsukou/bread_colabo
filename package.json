@@ -1,0 +1,11 @@
+{
+  "name": "partner-delivery-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/preview.mjs",
+    "start": "node scripts/serve-ecs.mjs",
+    "test": "node scripts/build.mjs && node --test"
+  }
+}
