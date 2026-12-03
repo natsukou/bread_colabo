@@ -2,3 +2,5 @@ dist/
 .preview-data/
 .ecs-data/
 .openai/hosting.json
+static/
+.vercel
