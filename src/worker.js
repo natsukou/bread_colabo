@@ -112,9 +112,9 @@ async function save(request, db, owner, id, actor) {
   return json({record:{ id:recordId, kind, revision:nextRevision, at, body:next }},previous ? 200 : 201)
 }
 
-export async function recordsApi(request, db, owner, path, actor) {
+export async function recordsApi(request, db, owner, path, { actor, includeExamples = true } = {}) {
   if (!owner) return json({error:'请登录 ChatGPT 以访问私人工作台。'},401)
-  await seedFor(db,owner)
+  if (includeExamples) await seedFor(db,owner)
   if (path === '/api/records' && request.method === 'GET') {
     const {results} = await db.prepare('SELECT * FROM records WHERE owner=? ORDER BY updated_at DESC, id').bind(owner).all()
     return json({records:results.map(record)})

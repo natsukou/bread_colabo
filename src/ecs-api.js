@@ -7,6 +7,7 @@ const dummySalt = randomBytes(16)
 const emptyKey = Buffer.alloc(32)
 const day = 24 * 60 * 60 * 1000
 const orgLimit = 20
+const registrationDemoLimit = 10
 const cookieName = 'bread_session'
 const token = () => randomBytes(32).toString('base64url')
 const hashToken = value => createHash('sha256').update(value).digest('hex')
@@ -42,6 +43,13 @@ export const schema = `
     digest TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES organizations(id), expires INTEGER NOT NULL
   );
   CREATE INDEX invitations_by_expiry ON invitations(expires);
+`
+
+export const registrationDemoSchema = `
+  CREATE TABLE registration_demos (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id),
+    org_id TEXT UNIQUE NOT NULL REFERENCES organizations(id)
+  );
 `
 
 function identifierFrom(input) {
@@ -87,7 +95,10 @@ export function createEcsApi(db, recordDb, recordsApi, origin) {
     'SELECT a.id, a.identifier, a.display_name AS displayName FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.digest=? AND s.expires>?'
   ).get(sessionDigest(request), Date.now())
   const membership = (org, account) => db.prepare(
-    'SELECT o.id, o.name, o.creator FROM memberships m JOIN organizations o ON o.id=m.org_id WHERE m.org_id=? AND m.account_id=?'
+    `SELECT o.id, o.name, o.creator, EXISTS(
+      SELECT 1 FROM registration_demos d WHERE d.org_id=o.id
+    ) AS is_demo
+    FROM memberships m JOIN organizations o ON o.id=m.org_id WHERE m.org_id=? AND m.account_id=?`
   ).get(org, account)
   const sessionView = account => ({
     account,
@@ -106,6 +117,12 @@ export function createEcsApi(db, recordDb, recordsApi, origin) {
     return reply({ ...sessionView(account), ...(recoveryCode ? { recoveryCode } : {}) }, 200,
       { 'Set-Cookie': cookie(secret, sessionAge / 1000) })
   }
+  function insertOrganization(accountId, name) {
+    const id = randomUUID()
+    db.prepare('INSERT INTO organizations VALUES (?,?,?)').run(id, name, accountId)
+    db.prepare('INSERT INTO memberships VALUES (?,?,?)').run(id, accountId, Date.now())
+    return id
+  }
 
   async function authenticate(path, input) {
     const { password } = input
@@ -120,10 +137,17 @@ export function createEcsApi(db, recordDb, recordsApi, origin) {
         const [salt, key] = await passwordFields(password)
         const account = { id: randomUUID(), identifier, displayName }
         const recoveryCode = token()
-        const inserted = db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?) ON CONFLICT(identifier) DO NOTHING')
-          .run(account.id, identifier, displayName, salt, key, hashToken(recoveryCode))
-        if (!inserted.changes) return problem('此登录名无法注册。已有账号请登录。', 409)
-        return createSession(account, recoveryCode)
+        return transaction(db, () => {
+          const inserted = db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?) ON CONFLICT(identifier) DO NOTHING')
+            .run(account.id, identifier, displayName, salt, key, hashToken(recoveryCode))
+          if (!inserted.changes) return problem('此登录名无法注册。已有账号请登录。', 409)
+          const claimed = db.prepare('SELECT count(*) AS total FROM registration_demos').get().total
+          if (claimed < registrationDemoLimit) {
+            const orgId = insertOrganization(account.id, '示例工作台')
+            db.prepare('INSERT INTO registration_demos VALUES (?,?)').run(account.id, orgId)
+          }
+          return createSession(account, recoveryCode)
+        })
       }
       if (path === '/api/auth/recover') {
         const identifier = identifierFrom(input.identifier)
@@ -170,7 +194,10 @@ export function createEcsApi(db, recordDb, recordsApi, origin) {
       if (!account) return problem('请先登录。', 401)
       const org = membership(request.headers.get('x-workbench-org') ?? '', account.id)
       if (!org) return problem('请选择你有权访问的企业。', 403)
-      return recordsApi(request, recordDb, org.id, pathname, { id: account.id, name: account.displayName })
+      return recordsApi(request, recordDb, org.id, pathname, {
+        actor: { id: account.id, name: account.displayName },
+        includeExamples: Boolean(org.is_demo)
+      })
     }
 
     let input = {}
@@ -191,15 +218,14 @@ export function createEcsApi(db, recordDb, recordsApi, origin) {
     if (pathname === '/api/organizations' && request.method === 'POST') {
       const name = typeof input.name === 'string' ? input.name.trim() : ''
       if (!name || name.length > 80) return problem('企业名称须为 1–80 个字符。', 400)
-      const id = randomUUID()
-      const created = transaction(db, () => {
-        const count = db.prepare('SELECT count(*) AS total FROM organizations WHERE creator=?').get(account.id).total
-        if (count >= orgLimit) return false
-        db.prepare('INSERT INTO organizations VALUES (?,?,?)').run(id, name, account.id)
-        db.prepare('INSERT INTO memberships VALUES (?,?,?)').run(id, account.id, Date.now())
-        return true
+      const id = transaction(db, () => {
+        const count = db.prepare(`
+          SELECT count(*) AS total FROM organizations o WHERE o.creator=?
+            AND NOT EXISTS (SELECT 1 FROM registration_demos d WHERE d.org_id=o.id)
+        `).get(account.id).total
+        return count >= orgLimit ? null : insertOrganization(account.id, name)
       })
-      if (!created) return problem('此账号已达到 20 家企业的创建上限。', 409)
+      if (!id) return problem('此账号已达到 20 家企业的创建上限。', 409)
       return reply({ ...sessionView(account), selected: id }, 201)
     }
     if (pathname === '/api/organizations/join' && request.method === 'POST') {

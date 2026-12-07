@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { database } from '../scripts/local-db.mjs'
 import worker from '../dist/server/index.js'
+import { schema } from '../src/ecs-api.js'
 import { seeds } from '../src/model.js'
 
 const origin = 'https://bread.ai-lux.org'
@@ -68,7 +71,7 @@ test('ECS accounts, organization access, examples and audit survive restart', { 
     assert.match(await (await fetch(server.base+'/')).text(),/name="workbench-hosting" content="ecs"/)
     const spoofed = await fetch(server.base+'/api/records',{headers:{'oai-authenticated-user-id':'owner'}})
     assert.equal(spoofed.status,401)
-    const register = (identifier,displayName) => post('/api/auth/register',{identifier,displayName,password})
+    const register = (identifier,displayName,options) => post('/api/auth/register',{identifier,displayName,password},options)
     const owner = await register('Owner@Example.test','示例管理员')
     const member = await register('13800000000','示例成员')
     const outsider = await register('outsider@example.test','外部账号')
@@ -77,6 +80,26 @@ test('ECS accounts, organization access, examples and audit survive restart', { 
     const outsiderCookie = cookiePart(outsider)
     assert.match(owner.cookie,/HttpOnly; SameSite=Lax; Max-Age=\d+; Secure/)
     assert.equal(member.account.identifier,'+8613800000000')
+    await register('owner@example.test','重复账号',{status:409})
+    const [demo] = owner.organizations
+    assert.equal(demo.name,'示例工作台')
+    assert.equal(demo.role,'owner')
+    assert.notEqual(demo.id,member.organizations[0].id)
+    const examples = await request('/api/records',{cookie:ownerCookie,org:demo.id})
+    assert.equal(examples.records.length,seeds.length)
+    assert.ok(examples.records.every(r => r.body.category === '示例数据'))
+    assert.equal(examples.records.find(r=>r.id==='demo-robot-handoff').body.meeting,'demo-meeting')
+    const {events:exampleHistory} = await request('/api/records/demo-robot-handoff/history',{cookie:ownerCookie,org:demo.id})
+    assert.ok(exampleHistory.length > 1)
+    await request('/api/records',{cookie:memberCookie,org:demo.id,status:403})
+    const lastSlots = await Promise.all([4,5,6,7].map(i=>register(`demo-${i}@example.test`,'示例用户 '+i)))
+    lastSlots.push(...await Promise.all([8,9,10,11].map(i=>register(`demo-${i}@example.test`,'示例用户 '+i))))
+    assert.equal(lastSlots.filter(session=>session.organizations.length===1).length,7)
+    assert.equal(new Set([owner,member,outsider,...lastSlots].flatMap(session=>session.organizations.map(org=>org.id))).size,10)
+    const overflow = lastSlots.find(session=>session.organizations.length===0)
+    const overflowCookie = cookiePart(overflow)
+    const blank = await post('/api/organizations',{name:'第十一位的企业'},{cookie:overflowCookie,status:201})
+    assert.equal((await request('/api/records',{cookie:overflowCookie,org:blank.selected})).records.length,0)
     await post('/api/auth/login',{identifier:'owner@example.test',password:'incorrect passphrase'},{status:401})
     await post('/api/auth/login',{identifier:'+86 138 0000 0000',password})
     await post('/api/organizations',{name:'来源校验'},{cookie:ownerCookie,csrf:'https://other.example.test',status:403})
@@ -85,9 +108,7 @@ test('ECS accounts, organization access, examples and audit survive restart', { 
     const {selected:otherOrg} = await createOrg('协作测试',outsiderCookie)
     assert.notEqual(org,otherOrg)
     const loaded = await request('/api/records',{cookie:ownerCookie,org})
-    assert.equal(loaded.records.length,seeds.length)
-    assert.ok(loaded.records.every(r => r.body.category === '示例数据'))
-    assert.equal(loaded.records.find(r=>r.id==='demo-robot-handoff').body.meeting,'demo-meeting')
+    assert.equal(loaded.records.length,0)
     await request('/api/records',{cookie:outsiderCookie,org,status:403})
     const orgUrl = '/api/organizations/'+org
     const {code} = await post(orgUrl+'/invites',{},{cookie:ownerCookie,status:201})
@@ -115,12 +136,14 @@ test('ECS accounts, organization access, examples and audit survive restart', { 
     assert.equal(events[0].after.status,'进行中')
     for (let i=1;i<20;i++) await createOrg('额外企业 '+i,ownerCookie)
     await createOrg('超出上限',ownerCookie,409)
-    assert.equal((await request('/api/session',{cookie:ownerCookie})).organizations.length,20)
+    assert.equal((await request('/api/session',{cookie:ownerCookie})).organizations.length,21)
     await server.stop()
     server = await startServer(dbPath,children)
     const persisted = await request('/api/records',{cookie:memberCookie,org})
     assert.equal(persisted.records.find(r => r.id===newRecord.id).body.status,'进行中')
-    assert.equal(persisted.records.length,seeds.length+1)
+    assert.equal(persisted.records.length,1)
+    assert.equal((await request('/api/records',{cookie:ownerCookie,org:demo.id})).records.length,seeds.length)
+    assert.deepEqual((await register('after-restart@example.test','重启后注册')).organizations,[])
     await request(orgUrl+'/members',{method:'DELETE',body:{accountId:member.account.id},cookie:ownerCookie})
     await request('/api/records',{cookie:memberCookie,org,status:403})
     const recovery = {identifier:'owner@example.test',recoveryCode:owner.recoveryCode,password:'a new passphrase for testing'}
@@ -131,6 +154,51 @@ test('ECS accounts, organization access, examples and audit survive restart', { 
     const resetCookie = cookiePart(reset)
     await post('/api/auth/logout',{},{cookie:resetCookie})
     await request('/api/records',{cookie:resetCookie,org,status:401})
+  } finally {
+    if (server && children.size) await server.stop()
+    for (const child of children) child.kill()
+    await rm(folder,{recursive:true,force:true})
+  }
+})
+
+test('ECS adds registration grants to a legacy database without rewriting existing records', { timeout:10000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(),'bread-workbench-migration-'))
+  const dbPath = join(folder,'legacy.sqlite')
+  const children = new Set()
+  let server
+  try {
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.exec(readFileSync(new URL('../drizzle/0000_workbench.sql',import.meta.url),'utf8'))
+      db.exec(schema)
+      db.exec(`
+        PRAGMA user_version=1;
+        INSERT INTO accounts VALUES ('legacy','legacy@example.test','旧账号','salt','hash','recovery');
+        INSERT INTO organizations VALUES ('legacy-org','旧企业','legacy');
+        INSERT INTO memberships VALUES ('legacy-org','legacy',0);
+        INSERT INTO records VALUES ('legacy-org','legacy-task','tasks',1,'2026-11-27','v1','{"title":"原有记录"}');
+        INSERT INTO initialized VALUES ('legacy-org');
+      `)
+    } finally {
+      db.close()
+    }
+    server = await startServer(dbPath,children)
+    const response = await fetch(server.base+'/api/auth/register',{
+      method:'POST', headers:{origin,'Content-Type':'application/json'},
+      body:JSON.stringify({identifier:'first-after-migration@example.test',displayName:'新用户',password})
+    })
+    assert.equal(response.status,200)
+    const session = await response.json()
+    assert.equal(session.organizations[0].name,'示例工作台')
+    await server.stop()
+    const upgraded = new DatabaseSync(dbPath,{readOnly:true})
+    try {
+      assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version,2)
+      assert.equal(upgraded.prepare('SELECT body FROM records WHERE id=?').get('legacy-task').body,'{"title":"原有记录"}')
+      assert.deepEqual(upgraded.prepare('SELECT account_id FROM registration_demos').all().map(row=>row.account_id),[session.account.id])
+    } finally {
+      upgraded.close()
+    }
   } finally {
     if (server && children.size) await server.stop()
     for (const child of children) child.kill()
