@@ -11,7 +11,7 @@ const cookieName = 'bread_session'
 const token = () => randomBytes(32).toString('base64url')
 const hashToken = value => createHash('sha256').update(value).digest('hex')
 const validToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
-const validPassword = value => typeof value === 'string' && value.length >= 12 && value.length <= 128
+const validPassword = value => typeof value === 'string' && value.length >= 4 && value.length <= 128
 const reply = (body, status = 200, headers) => Response.json(body, {
   status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers }
 })
@@ -109,7 +109,7 @@ export function createEcsApi(db, recordDb, recordsApi, origin) {
 
   async function authenticate(path, input) {
     const { password } = input
-    if (!validPassword(password)) return problem('密码须为 12–128 个字符。', 400)
+    if (!validPassword(password)) return problem('密码须为 4–128 个字符。', 400)
     if (activePasswordRequests >= 4) return problem('请求较多，请稍后再试。', 429)
     activePasswordRequests++
     try {

@@ -472,9 +472,9 @@ function showSignIn(mode='login') {
       <label>邮箱或手机号<input name="identifier" required autocomplete="username" maxlength="254"></label>
       ${registering ? '<label>显示名称<input name="displayName" required autocomplete="nickname" maxlength="60"></label>' : ''}
       ${recovering ? '<label>恢复码<input name="recoveryCode" required autocomplete="off" maxlength="43" spellcheck="false"></label>' : ''}
-      <label>${recovering ? '新密码' : '密码'}<input type="password" name="password" required minlength="12" maxlength="128"
+      <label>${recovering ? '新密码' : '密码'}<input type="password" name="password" required minlength="4" maxlength="128"
         autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}"></label>
-      ${registering ? '<p class="muted">密码至少 12 个字符。邮箱和手机号作为登录名使用。</p>' : ''}
+      ${registering ? '<p class="muted">密码至少 4 个字符。邮箱和手机号作为登录名使用。</p>' : ''}
       <p class="form-error" role="alert"></p>
       <button class="button primary" type="submit">${registering ? '创建账号' : recovering ? '重设密码' : '登录'}</button>
     </form><div class="actions">${mode === 'login'
