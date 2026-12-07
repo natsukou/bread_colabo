@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createEcsApi, schema } from '../src/ecs-api.js'
+import { createEcsApi, registrationDemoSchema, schema } from '../src/ecs-api.js'
 import { recordDatabase } from './local-db.mjs'
 import worker, { recordsApi } from '../dist/server/index.js'
 
@@ -20,12 +20,14 @@ const db = new DatabaseSync(databasePath)
 db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; BEGIN IMMEDIATE')
 try {
   const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version > 2) throw new Error('Unsupported workbench database schema.')
   if (version === 0) {
     db.exec(readFileSync(new URL('../drizzle/0000_workbench.sql', import.meta.url), 'utf8'))
     db.exec(schema)
-    db.exec('PRAGMA user_version=1')
-  } else if (version !== 1) {
-    throw new Error('Unsupported workbench database schema.')
+  }
+  if (version < 2) {
+    db.exec(registrationDemoSchema)
+    db.exec('PRAGMA user_version=2')
   }
   db.exec('COMMIT')
 } catch (error) {
