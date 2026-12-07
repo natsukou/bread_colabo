@@ -542,11 +542,13 @@ function renderOrgControls() {
   target.hidden = !account
   const org = organizations.find(item => item.id === selectedOrg)
   element('workspaceTitle').textContent = org?.name ?? '企业工作台'
+  element('brandTitle').textContent = account?.displayName || '合伙人工作台'
+  element('brandSubtitle').hidden = Boolean(account)
   target.innerHTML = account ? '<div class="org-controls"><label>当前企业<select id="orgPicker">'+
     selectOptions(organizations.length ? organizations.map(item => [item.id,item.name]) : [['','尚未加入企业']],selectedOrg) +
     '</select></label><div class="actions">'+button('创建企业','createOrg')+button('加入企业','joinOrg')+
     (org ? button('企业成员','viewMembers')+button('刷新记录','refresh','','text') : '')+
-    '</div><span class="muted account-label">'+esc(account.displayName)+'</span></div>' : ''
+    '</div><span class="muted account-label">合伙人工作台 · 协作 · 交付 · 商业化</span></div>' : ''
 }
 function organizationForm(join) {
   const title = join ? '加入企业' : '创建企业'
